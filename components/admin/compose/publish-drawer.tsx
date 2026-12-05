@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import Image from 'next/image';
 import type { MediaItem, Persona } from '@/lib/types';
 import { SITE_DOMAIN } from '@/lib/constants';
@@ -69,12 +69,22 @@ export function PublishDrawer({
   const [previewTab, setPreviewTab] = useState<'card' | 'og' | 'google'>('card');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Sync input from parent tags on open
-  const prevIsOpen = useRef(isOpen);
-  if (isOpen && !prevIsOpen.current) {
-    setTagInput(tags.join(', '));
-  }
-  prevIsOpen.current = isOpen;
+  // Sync input from parent tags when drawer opens
+  useEffect(() => {
+    if (isOpen) {
+      setTagInput(tags.join(', '));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || isMediaModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, isMediaModalOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -117,7 +127,12 @@ export function PublishDrawer({
   const typeLabel = docType === 'post' ? 'Essay' : 'Note';
 
   return (
-    <div className="fixed inset-0 z-50 overflow-hidden bg-ink/60 backdrop-blur-xs flex justify-end animate-in fade-in">
+    <div
+      className="fixed inset-0 z-50 overflow-hidden bg-ink/60 backdrop-blur-xs flex justify-end animate-in fade-in"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="relative w-full max-w-xl bg-ink border-l border-tinted/20 text-paper/90 h-full flex flex-col shadow-2xl animate-in slide-in-from-right duration-200">
         {/* Header */}
         <div className="px-5 py-3 border-b border-tinted/20 flex items-center justify-between shrink-0">

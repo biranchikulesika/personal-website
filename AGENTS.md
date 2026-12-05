@@ -207,6 +207,7 @@ The platform strictly follows a **4-tier layered architecture**. Maintain clean,
 
 - **Dev Server**: `npm run dev`
 - **Build**: `npm run build`
+- **Production Server**: `npm run start`
 - **Linting**: `npm run lint`
 - **Automated Tests**: `npm test` _(runs native test suite via `npx tsx --test tests/_.test.ts`)\*
 - **Node Version**: `>=26.13.1` _(LTS Lithium; enforced via `.nvmrc`: `26.13.1`)_
@@ -233,7 +234,17 @@ All tests must pass with zero errors and zero warnings.
 - Do **not** run `npm run clean` or any command that removes build artifacts.
 - Next.js Fast Refresh automatically detects and reloads file changes. Let it do its job.
 - If a server restart is genuinely required, stop and ask; only the repository owner starts and stops the dev server.
-- **Sole exception:** the Mandatory Production-Grade Build Check gate in §1 runs `npm run build`, which necessarily overwrites `.next` and disrupts/takes down a running dev server on `:3000`. For this specific use case, killing the dev server process is explicitly allowed. The agent must still notify the repository owner afterward so they can restart it.
+- **Exceptions:**
+  1. The Mandatory Production-Grade Build Check gate in §1 runs `npm run build`, which necessarily overwrites `.next` and disrupts/takes down a running dev server on `:3000`. For this specific use case, killing the dev server process is explicitly allowed. The agent must still notify the repository owner afterward so they can restart it.
+  2. When the repository owner explicitly triggers **Local Production Server Mode (`start prod`)** below.
+
+### Local Production Server Mode (`start prod`)
+
+- When the repository owner says **`start prod`**:
+  1. Stop any existing server occupying `:3000` (if running).
+  2. Run `npm run build` to produce a fresh production build.
+  3. Copy `.next/static` into `.next/standalone/.next/static` (required for `output: 'standalone'` static assets) and start the standalone production server (`HOSTNAME=0.0.0.0 node --env-file-if-exists=.env.local .next/standalone/server.js`) in the background.
+- **Rebuild & Restart After Every Change**: While running in local production server mode, **after every change**, the agent must stop the running server, run `npm run build`, sync `.next/static` into `.next/standalone/.next/static`, and start `HOSTNAME=0.0.0.0 node --env-file-if-exists=.env.local .next/standalone/server.js` again so the running production server always reflects the latest changes.
 
 ---
 

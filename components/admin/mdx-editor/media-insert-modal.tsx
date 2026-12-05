@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Image from 'next/image';
 import type { MediaItem } from '@/lib/types';
 import { NoSearchResults, NoMediaState } from '@/components/ui/states';
@@ -20,6 +20,15 @@ export function MediaInsertModal({
 }: MediaInsertModalProps) {
   const [search, setSearch] = useState('');
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const filtered = mediaItems.filter(
@@ -29,7 +38,12 @@ export function MediaInsertModal({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs font-sans">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs font-sans"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="relative my-8 max-h-[85vh] w-full max-w-3xl overflow-hidden rounded-3xl border border-tinted/20 bg-night text-paper shadow-2xl flex flex-col animate-in zoom-in-95">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-tinted/20 px-6 py-4">

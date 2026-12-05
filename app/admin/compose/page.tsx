@@ -31,27 +31,27 @@ export default async function ComposePage({ searchParams }: ComposePageProps) {
   const { slug, type } = await searchParams;
   const contentService = new ContentService();
 
-  const mediaItems = await contentService.getMedia();
-  const allPosts = await contentService.getAllPosts();
-  const allNotes = await contentService.getAllNotes();
-  const allNow = await contentService.getNowEntries();
-  const allBooks = await contentService.getAllBooks();
+  const [mediaItems, allPosts, allNotes, allNow, allBooks, post, note] =
+    await Promise.all([
+      contentService.getMedia(),
+      contentService.getAllPosts(),
+      contentService.getAllNotes(),
+      contentService.getNowEntries(),
+      contentService.getAllBooks(),
+      slug && type !== 'note' && type !== 'now'
+        ? contentService.getPost(slug)
+        : Promise.resolve(null),
+      slug && type === 'note'
+        ? contentService.getNote(slug)
+        : Promise.resolve(null),
+    ]);
 
-  let post = null;
-  let note = null;
-  let now = null;
-
-  if (slug) {
-    if (type === 'note') {
-      note = await contentService.getNote(slug);
-    } else if (type === 'now') {
-      // Content manager links by slug, but Now entries are also addressable by
-      // id -- match either so reopening an entry loads its body.
-      now = allNow.find((e) => e.id === slug || e.slug === slug) || null;
-    } else {
-      post = await contentService.getPost(slug);
-    }
-  }
+  // Content manager links by slug, but Now entries are also addressable by
+  // id -- match either so reopening an entry loads its body.
+  const now =
+    slug && type === 'now'
+      ? allNow.find((e) => e.id === slug || e.slug === slug) || null
+      : null;
 
   return (
     <ComposeWorkspace
@@ -64,7 +64,6 @@ export default async function ComposePage({ searchParams }: ComposePageProps) {
       }}
       allPosts={allPosts}
       allNotes={allNotes}
-      allNow={allNow}
       allBooks={allBooks}
       mediaItems={mediaItems}
     />

@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Persona, BookCard } from '@/lib/types';
 import { markdownToPostSections, postToDocs } from '@/lib/utils';
 import { MDXView } from '@/components/mdx-view';
@@ -37,10 +37,22 @@ export function MDXPreview({
   location,
   className = '',
 }: MDXPreviewProps) {
-  const docs = useMemo(() => {
-    const { intro, sections } = markdownToPostSections(content);
-    return postToDocs(intro, sections);
+  // Debounce live MDX compilation so typing in split view stays responsive.
+  const [debouncedContent, setDebouncedContent] = useState(content);
+
+  useEffect(() => {
+    if (!content.trim()) {
+      setDebouncedContent(content);
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedContent(content), 220);
+    return () => clearTimeout(timer);
   }, [content]);
+
+  const docs = useMemo(() => {
+    const { intro, sections } = markdownToPostSections(debouncedContent);
+    return postToDocs(intro, sections);
+  }, [debouncedContent]);
 
   const effectiveDate = date || new Date().toISOString().split('T')[0];
 
@@ -58,7 +70,7 @@ export function MDXPreview({
             </h3>
 
             <div className="space-y-5">
-              <MDXView src={content} />
+              <MDXView src={debouncedContent} />
             </div>
 
             <p className="pt-2 text-xs font-mono uppercase tracking-wider text-ink-soft/80 border-t border-tinted/15">
@@ -138,10 +150,7 @@ export function MDXPreview({
 
           {/* Sections */}
           {docs.sections.map((src, index) => (
-            <section
-              key={src.slice(0, 40) || `section-${index}`}
-              className="mt-12"
-            >
+            <section key={index} className="mt-12">
               <MDXView src={src} />
             </section>
           ))}

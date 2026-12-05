@@ -22,10 +22,8 @@ export function MDXView({
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    let alive = true;
-    setComponents([]);
-    setFailed(false);
     if (!src || !src.trim()) return;
+    let alive = true;
 
     evaluateBestEffort(src)
       .then((comps) => {

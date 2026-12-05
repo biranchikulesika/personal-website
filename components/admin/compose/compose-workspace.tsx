@@ -21,17 +21,41 @@ import {
   slugify,
 } from "@/lib/utils";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, useTransition } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import { useToast } from "@/hooks/use-toast";
 import { ToastView } from "@/components/ui/toast-view";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { NoSearchResults, NoContentState } from "@/components/ui/states";
-import { EmbedInsertModal } from "../mdx-editor/embed-insert-modal";
-import { MDXPreview } from "../mdx-editor/mdx-preview";
-import { MediaInsertModal } from "../mdx-editor/media-insert-modal";
 import { ComponentLibrarySidebar } from "./component-library-sidebar";
-import { PublishDrawer } from "./publish-drawer";
+
+const MDXPreview = dynamic(
+  () => import("../mdx-editor/mdx-preview").then((m) => m.MDXPreview),
+  { ssr: false },
+);
+const PublishDrawer = dynamic(
+  () => import("./publish-drawer").then((m) => m.PublishDrawer),
+  { ssr: false },
+);
+const MediaInsertModal = dynamic(
+  () => import("../mdx-editor/media-insert-modal").then((m) => m.MediaInsertModal),
+  { ssr: false },
+);
+const EmbedInsertModal = dynamic(
+  () => import("../mdx-editor/embed-insert-modal").then((m) => m.EmbedInsertModal),
+  { ssr: false },
+);
+const DraftsModal = dynamic(
+  () => import("./drafts-modal").then((m) => m.DraftsModal),
+  { ssr: false },
+);
 
 interface DocumentTab {
   id: string;
@@ -62,7 +86,6 @@ interface ComposeWorkspaceProps {
   };
   allPosts?: BlogPost[];
   allNotes?: NoteItem[];
-  allNow?: NowEntry[];
   allBooks?: BookItem[];
   mediaItems: MediaItem[];
 }
@@ -71,7 +94,6 @@ export function ComposeWorkspace({
   initialDocument,
   allPosts = [],
   allNotes = [],
-  allNow = [],
   allBooks = [],
   mediaItems,
 }: ComposeWorkspaceProps) {
@@ -201,85 +223,125 @@ export function ComposeWorkspace({
   const [isDraftsModalOpen, setIsDraftsModalOpen] = useState(false);
   const [isDiscardModalOpen, setIsDiscardModalOpen] = useState(false);
   const [tabToClose, setTabToClose] = useState<DocumentTab | null>(null);
-  const [draftsSearchQuery, setDraftsSearchQuery] = useState("");
   const { message: toastMessage, showToast } = useToast();
 
-
+  // Update a specific tab by ID (used by async saves so switching tabs mid-save never updates the wrong tab)
+  const updateTabById = useCallback(
+    (tabId: string, updates: Partial<DocumentTab>) => {
+      setTabs((prev) =>
+        prev.map((tab) =>
+          tab.id === tabId ? { ...tab, isDirty: true, ...updates } : tab,
+        ),
+      );
+    },
+    [],
+  );
 
   // Update active tab property helper
   const updateActiveTab = useCallback(
     (updates: Partial<DocumentTab>) => {
-      setTabs((prev) =>
-        prev.map((tab) =>
-          tab.id === activeTabId ? { ...tab, isDirty: true, ...updates } : tab,
-        ),
-      );
+      updateTabById(activeTabId, updates);
     },
-    [activeTabId],
+    [activeTabId, updateTabById],
   );
 
-  // Keyboard shortcut listener for Ctrl+S / Cmd+S
-  // Use a ref so the effect only registers/unregisters the listener once,
-  // while always calling the latest save handler.
+  // Formatting helpers for text insertion
+  const insertFormat = useCallback(
+    (prefix: string, suffix = "") => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const current = ta.value;
+      const selected = current.slice(start, end);
+      const replacement = `${prefix}${selected || "text"}${suffix || prefix}`;
+      const nextContent =
+        current.slice(0, start) + replacement + current.slice(end);
+
+      updateActiveTab({ content: nextContent });
+      requestAnimationFrame(() => {
+        ta.focus();
+        ta.setSelectionRange(
+          start + prefix.length,
+          start + prefix.length + (selected.length || 4),
+        );
+      });
+    },
+    [updateActiveTab],
+  );
+
+  const insertBlock = useCallback(
+    (blockText: string) => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const current = ta.value;
+      const inserted = `\n\n${blockText}\n\n`;
+      const nextContent =
+        current.slice(0, start) + inserted + current.slice(end);
+
+      updateActiveTab({ content: nextContent });
+      requestAnimationFrame(() => {
+        ta.focus();
+        const cursor = start + inserted.length;
+        ta.setSelectionRange(cursor, cursor);
+      });
+    },
+    [updateActiveTab],
+  );
+
+  const handleToggleSidebar = useCallback(
+    () => setIsSidebarCollapsed((prev) => !prev),
+    [],
+  );
+  const handleOpenMediaPicker = useCallback(() => setIsMediaModalOpen(true), []);
+  const handleOpenEmbedPicker = useCallback((kind: "book" | "post" | "note") => {
+    setEmbedModalKind(kind);
+    setIsEmbedModalOpen(true);
+  }, []);
+
+  // Keyboard shortcuts: Cmd/Ctrl+S (save draft), plus Cmd/Ctrl+B/I/K when editor is focused.
   const handleSaveRef = useRef(handleSaveDocument);
   handleSaveRef.current = handleSaveDocument;
+  const insertFormatRef = useRef(insertFormat);
+  insertFormatRef.current = insertFormat;
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key === "s") {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === "s") {
         e.preventDefault();
         handleSaveRef.current("unpublished");
+        return;
+      }
+      if (document.activeElement !== textareaRef.current) return;
+      if (key === "b") {
+        e.preventDefault();
+        insertFormatRef.current("**");
+      } else if (key === "i") {
+        e.preventDefault();
+        insertFormatRef.current("*");
+      } else if (key === "k") {
+        e.preventDefault();
+        insertFormatRef.current("[", "](https://)");
       }
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  // Formatting helpers for text insertion
-  function insertFormat(prefix: string, suffix = "") {
-    const ta = textareaRef.current;
-    if (!ta) return;
-    const start = ta.selectionStart;
-    const end = ta.selectionEnd;
-    const current = activeTab.content;
-    const selected = current.slice(start, end);
-    const replacement = `${prefix}${selected || "text"}${suffix || prefix}`;
-    const nextContent =
-      current.slice(0, start) + replacement + current.slice(end);
-
-    updateActiveTab({ content: nextContent });
-    setTimeout(() => {
-      ta.focus();
-      ta.setSelectionRange(
-        start + prefix.length,
-        start + prefix.length + (selected.length || 4),
-      );
-    }, 0);
-  }
-
-  function insertBlock(blockText: string) {
-    const ta = textareaRef.current;
-    if (!ta) return;
-    const start = ta.selectionStart;
-    const end = ta.selectionEnd;
-    const current = activeTab.content;
-    const nextContent =
-      current.slice(0, start) + `\n\n${blockText}\n\n` + current.slice(end);
-
-    updateActiveTab({ content: nextContent });
-    setTimeout(() => {
-      ta.focus();
-    }, 0);
-  }
-
   // Create / Close Tab
   function handleNewTab() {
-    const newId = `tab-doc-${Date.now()}`;
+    tabCounterRef.current += 1;
+    const n = tabCounterRef.current;
+    const newId = `tab-doc-${Date.now()}-${n}`;
     const newTab: DocumentTab = {
       id: newId,
       docType: "post",
-      slug: `untitled-${tabs.length + 1}`,
-      title: `Untitled Draft ${tabs.length + 1}`,
+      slug: `untitled-${n}`,
+      title: `Untitled Draft ${n}`,
       subtitle: "",
       description: "",
       persona: "builder",
@@ -386,22 +448,24 @@ export function ComposeWorkspace({
     // interleave the old-slug delete with the new save.
     if (isPending) return;
 
-    const isNowDoc = activeTab.docType === "now";
+    const savingTab = activeTab;
+    const savingTabId = savingTab.id;
+    const isNowDoc = savingTab.docType === "now";
     const effectiveNowTitle =
-      activeTab.title.trim() || "Timeline Update";
+      savingTab.title.trim() || "Timeline Update";
 
-    if (!activeTab.title.trim() && !isNowDoc) {
+    if (!savingTab.title.trim() && !isNowDoc) {
       showToast("Please provide a document title before saving.");
       return;
     }
 
-    const cleanSlug = slugify(activeTab.slug || activeTab.title);
+    const cleanSlug = slugify(savingTab.slug || savingTab.title);
 
     startTransition(async () => {
-      if (activeTab.docType === "post") {
+      if (savingTab.docType === "post") {
         // Check slug collision against other items
         const isTakenByPost = allPosts.some(
-          (p) => p.slug === cleanSlug && p.slug !== activeTab.rawPost?.slug,
+          (p) => p.slug === cleanSlug && p.slug !== savingTab.rawPost?.slug,
         );
         const isTakenByNote = allNotes.some((n) => n.slug === cleanSlug);
         const isTakenByBook = allBooks.some((b) => b.slug === cleanSlug);
@@ -414,40 +478,40 @@ export function ComposeWorkspace({
 
         // Delete the old slug only after the new row is safely written: a failed
         // save must never take the published row with it.
-        const previousSlug = activeTab.rawPost?.slug;
+        const previousSlug = savingTab.rawPost?.slug;
 
-        const { intro, sections } = markdownToPostSections(activeTab.content);
+        const { intro, sections } = markdownToPostSections(savingTab.content);
         const postPayload: BlogPost = {
-          title: activeTab.title,
+          title: savingTab.title,
           slug: cleanSlug,
-          subtitle: activeTab.subtitle || undefined,
+          subtitle: savingTab.subtitle || undefined,
           description:
-            activeTab.description ||
-            (intro[0] ? intro[0].slice(0, 150) : activeTab.title),
-          tags: activeTab.tags.length > 0 ? activeTab.tags : ["essay"],
+            savingTab.description ||
+            (intro[0] ? intro[0].slice(0, 150) : savingTab.title),
+          tags: savingTab.tags.length > 0 ? savingTab.tags : ["essay"],
           publishedAt:
-            activeTab.rawPost?.publishedAt ||
+            savingTab.rawPost?.publishedAt ||
             new Date().toISOString().split("T")[0],
           lastEditedAt: new Date().toISOString().split("T")[0],
           targetAudience:
-            activeTab.rawPost?.targetAudience ||
+            savingTab.rawPost?.targetAudience ||
             "Curious readers and builders",
           intro:
             intro.length > 0
               ? intro
               : [
-                  activeTab.subtitle ||
-                    activeTab.description ||
-                    activeTab.title,
+                  savingTab.subtitle ||
+                    savingTab.description ||
+                    savingTab.title,
                 ],
           sections: sections.length > 0 ? sections : [],
-          books: activeTab.rawPost?.books || [],
-          coverImage: activeTab.coverImage,
-          persona: activeTab.persona,
+          books: savingTab.rawPost?.books || [],
+          coverImage: savingTab.coverImage,
+          persona: savingTab.persona,
           status: statusToSet,
         };
 
-        const res = await savePostAction(postPayload, activeTab.persona);
+        const res = await savePostAction(postPayload, savingTab.persona);
         if (res.success && res.post) {
           if (previousSlug && previousSlug !== cleanSlug) {
             const removed = await deletePostAction(previousSlug);
@@ -457,7 +521,7 @@ export function ComposeWorkspace({
               );
             }
           }
-          updateActiveTab({
+          updateTabById(savingTabId, {
             slug: cleanSlug,
             status: statusToSet,
             rawPost: res.post,
@@ -465,8 +529,8 @@ export function ComposeWorkspace({
           });
           setIsPublishDrawerOpen(false);
           const isUpdating =
-            activeTab.rawPost &&
-            activeTab.rawPost.status === "published" &&
+            savingTab.rawPost &&
+            savingTab.rawPost.status === "published" &&
             statusToSet === "published";
           const successMsg = isUpdating
             ? "Changes saved successfully."
@@ -478,33 +542,33 @@ export function ComposeWorkspace({
         } else {
           showToast(res.error || "Failed to save essay", "error");
         }
-      } else if (activeTab.docType === "now") {
+      } else if (savingTab.docType === "now") {
         // A published entry is final, so each one is a new row. A draft reuses
         // its row (the repository upserts by id) and stays in the editor.
         const nowPayload: NowEntry = {
-          id: activeTab.rawNow?.id || `now-${crypto.randomUUID()}`,
+          id: savingTab.rawNow?.id || `now-${crypto.randomUUID()}`,
           title: effectiveNowTitle,
-          content: activeTab.content.trim(),
-          location: activeTab.location?.trim() || undefined,
+          content: savingTab.content.trim(),
+          location: savingTab.location?.trim() || undefined,
           status: statusToSet,
         };
 
         const res = await saveNowEntryAction(nowPayload);
         if (res.success && res.entry) {
-          updateActiveTab({
+          updateTabById(savingTabId, {
             rawNow: statusToSet === "unpublished" ? res.entry : undefined,
             slug: res.entry.slug,
             status: statusToSet,
             isDirty: false,
             content:
-              statusToSet === "unpublished" ? activeTab.content : "",
+              statusToSet === "unpublished" ? savingTab.content : "",
           });
           setIsPublishDrawerOpen(false);
           showToast(
             statusToSet === "unpublished"
               ? "Draft saved successfully."
               : "Now entry added to the timeline.",
-            "success"
+            "success",
           );
         } else {
           showToast(res.error || "Failed to save now entry", "error");
@@ -512,47 +576,47 @@ export function ComposeWorkspace({
       } else {
         // Note collision check
         const isTakenByNote = allNotes.some(
-          (n) => n.slug === cleanSlug && n.slug !== activeTab.rawNote?.slug,
+          (n) => n.slug === cleanSlug && n.slug !== savingTab.rawNote?.slug,
         );
         const isTakenByPost = allPosts.some((p) => p.slug === cleanSlug);
         const isTakenByBook = allBooks.some((b) => b.slug === cleanSlug);
         if (isTakenByNote || isTakenByPost || isTakenByBook) {
           showToast(
             `Slug "${cleanSlug}" is already in use. Please choose a unique slug.`,
-            "warning"
+            "warning",
           );
           return;
         }
 
         // Notes are upserted by id, so a slug rename updates the existing row;
         // no delete of the old slug is needed (and a failed save must not remove it).
-        const paragraphs = activeTab.content
+        const paragraphs = savingTab.content
           .split("\n\n")
           .map((p) => p.trim())
           .filter(Boolean);
 
         const notePayload: NoteItem = {
-          id: activeTab.rawNote?.id || `note-${Date.now()}`,
-          title: activeTab.title,
+          id: savingTab.rawNote?.id || `note-${Date.now()}`,
+          title: savingTab.title,
           slug: cleanSlug,
-          subtitle: activeTab.subtitle || undefined,
+          subtitle: savingTab.subtitle || undefined,
           description:
-            activeTab.description ||
-            activeTab.subtitle ||
-            (paragraphs[0] ? paragraphs[0].slice(0, 120) : activeTab.title),
-          content: paragraphs.length > 0 ? paragraphs : [activeTab.title],
+            savingTab.description ||
+            savingTab.subtitle ||
+            (paragraphs[0] ? paragraphs[0].slice(0, 120) : savingTab.title),
+          content: paragraphs.length > 0 ? paragraphs : [savingTab.title],
           date:
-            activeTab.rawNote?.date ||
+            savingTab.rawNote?.date ||
             new Date().toISOString().split("T")[0],
-          persona: activeTab.persona || "builder",
-          tags: activeTab.tags.length > 0 ? activeTab.tags : ["note"],
-          coverImage: activeTab.coverImage,
+          persona: savingTab.persona || "thinker",
+          tags: savingTab.tags.length > 0 ? savingTab.tags : ["note"],
+          coverImage: savingTab.coverImage,
           status: statusToSet,
         };
 
         const res = await saveNoteAction(notePayload);
         if (res.success && res.note) {
-          updateActiveTab({
+          updateTabById(savingTabId, {
             slug: cleanSlug,
             status: statusToSet,
             rawNote: res.note,
@@ -560,8 +624,8 @@ export function ComposeWorkspace({
           });
           setIsPublishDrawerOpen(false);
           const isUpdatingNote =
-            activeTab.rawNote &&
-            activeTab.rawNote.status === "published" &&
+            savingTab.rawNote &&
+            savingTab.rawNote.status === "published" &&
             statusToSet === "published";
           const successMsg = isUpdatingNote
             ? "Changes saved successfully."
@@ -577,16 +641,29 @@ export function ComposeWorkspace({
     });
   }
 
+  // Memoize serialized original post markdown so keystrokes don't re-run sectionsToMarkdown
+  const origPostMarkdown = useMemo(
+    () =>
+      activeTab.docType === "post" && activeTab.rawPost
+        ? sectionsToMarkdown(activeTab.rawPost.intro, activeTab.rawPost.sections)
+        : "",
+    [activeTab.docType, activeTab.rawPost],
+  );
+
+  const origNoteMarkdown = useMemo(
+    () =>
+      activeTab.docType === "note" && activeTab.rawNote
+        ? activeTab.rawNote.content.join("\n\n")
+        : "",
+    [activeTab.docType, activeTab.rawNote],
+  );
+
   // Check if active document has unpublished / unsaved modifications
   const hasUnpublishedChanges = (() => {
     if (activeTab.docType === "post" && activeTab.rawPost) {
-      const origContent = sectionsToMarkdown(
-        activeTab.rawPost.intro,
-        activeTab.rawPost.sections,
-      );
       return (
         activeTab.isDirty ||
-        activeTab.content !== origContent ||
+        activeTab.content !== origPostMarkdown ||
         activeTab.title !== activeTab.rawPost.title ||
         (activeTab.subtitle || "") !== (activeTab.rawPost.subtitle || "") ||
         (activeTab.description || "") !== (activeTab.rawPost.description || "") ||
@@ -598,10 +675,9 @@ export function ComposeWorkspace({
       );
     }
     if (activeTab.docType === "note" && activeTab.rawNote) {
-      const origContent = activeTab.rawNote.content.join("\n\n");
       return (
         activeTab.isDirty ||
-        activeTab.content !== origContent ||
+        activeTab.content !== origNoteMarkdown ||
         activeTab.title !== activeTab.rawNote.title ||
         (activeTab.subtitle || "") !== (activeTab.rawNote.subtitle || "") ||
         (activeTab.description || "") !== (activeTab.rawNote.description || "") ||
@@ -616,7 +692,8 @@ export function ComposeWorkspace({
       return (
         activeTab.isDirty ||
         activeTab.title !== activeTab.rawNow.title ||
-        activeTab.content !== activeTab.rawNow.content
+        activeTab.content !== activeTab.rawNow.content ||
+        (activeTab.location || "") !== (activeTab.rawNow.location || "")
       );
     }
     return activeTab.isDirty;
@@ -641,7 +718,7 @@ export function ComposeWorkspace({
         tags: p.tags || ["essay"],
         coverImage: p.coverImage,
         slug: p.slug,
-        content: sectionsToMarkdown(p.intro, p.sections),
+        content: origPostMarkdown,
         isDirty: false,
       });
       showToast("Unpublished changes discarded.", "info");
@@ -656,7 +733,7 @@ export function ComposeWorkspace({
         tags: n.tags || ["note"],
         coverImage: n.coverImage,
         slug: n.slug,
-        content: n.content.join("\n\n"),
+        content: origNoteMarkdown,
         isDirty: false,
       });
       showToast("Unpublished changes discarded.", "info");
@@ -665,6 +742,7 @@ export function ComposeWorkspace({
       updateActiveTab({
         title: now.title,
         content: now.content,
+        location: now.location || "",
         isDirty: false,
       });
       showToast("Unpublished changes discarded.", "info");
@@ -676,6 +754,7 @@ export function ComposeWorkspace({
           title: "",
           subtitle: "",
           description: "",
+          location: "",
           content: "A short note on what you are reading, exploring, and thinking about this month.",
           isDirty: false,
         });
@@ -720,19 +799,6 @@ export function ComposeWorkspace({
     ? activeTab.content.trim().split(/\s+/).length
     : 0;
   const readingTime = Math.max(1, Math.ceil(wordCount / 200));
-
-  // Combine items for Drafts modal search
-  const allDraftItems = [
-    ...allPosts.map((p) => ({ ...p, itemKind: "post" as const })),
-    ...allNotes.map((n) => ({ ...n, itemKind: "note" as const })),
-  ].filter((item) => {
-    const q = draftsSearchQuery.toLowerCase();
-    return (
-      item.title.toLowerCase().includes(q) ||
-      item.slug.toLowerCase().includes(q) ||
-      item.description.toLowerCase().includes(q)
-    );
-  });
 
   return (
     <div className="flex h-screen w-full flex-col overflow-hidden bg-ink text-paper/80 font-sans">
@@ -1163,6 +1229,7 @@ export function ComposeWorkspace({
                   title={activeTab.title}
                   subtitle={activeTab.subtitle}
                   persona={activeTab.persona || "builder"}
+                  date={activeTab.rawPost?.publishedAt || activeTab.rawNote?.date}
                   tags={activeTab.tags}
                   books={activeTab.rawPost?.books}
                   targetAudience={activeTab.rawPost?.targetAudience}
@@ -1177,14 +1244,11 @@ export function ComposeWorkspace({
 
         {/* Right Sidebar: Grouped Component Library matching Develop Branch */}
         <ComponentLibrarySidebar
-          onInsert={(snippet) => insertBlock(snippet)}
+          onInsert={insertBlock}
           isCollapsed={isSidebarCollapsed}
-          onToggleCollapse={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
-          onOpenMediaPicker={() => setIsMediaModalOpen(true)}
-          onOpenEmbedPicker={(kind) => {
-            setEmbedModalKind(kind);
-            setIsEmbedModalOpen(true);
-          }}
+          onToggleCollapse={handleToggleSidebar}
+          onOpenMediaPicker={handleOpenMediaPicker}
+          onOpenEmbedPicker={handleOpenEmbedPicker}
         />
       </div>
 
@@ -1212,56 +1276,62 @@ export function ComposeWorkspace({
       </div>
 
       {/* Slide-over Publish Drawer */}
-      <PublishDrawer
-        isOpen={isPublishDrawerOpen}
-        onClose={() => setIsPublishDrawerOpen(false)}
-        title={activeTab.title}
-        slug={activeTab.slug}
-        onSlugChange={(newSlug) => updateActiveTab({ slug: newSlug })}
-        description={activeTab.description}
-        onDescriptionChange={(desc) => updateActiveTab({ description: desc })}
-        persona={activeTab.persona || "builder"}
-        onPersonaChange={(p) => updateActiveTab({ persona: p })}
-        status={activeTab.status}
-        onStatusChange={(s) => updateActiveTab({ status: s })}
-        tags={activeTab.tags}
-        onTagsChange={(tags) => updateActiveTab({ tags })}
-        coverImage={activeTab.coverImage}
-        onCoverImageChange={(url) => updateActiveTab({ coverImage: url })}
-        content={activeTab.content}
-        wordCount={wordCount}
-        readingTime={readingTime}
-        mediaItems={mediaItems}
-        onSave={handleSaveDocument}
-        isSaving={isPending}
-        docType={activeTab.docType}
-        location={activeTab.location}
-        onLocationChange={(location) => updateActiveTab({ location })}
-        hasUnpublishedChanges={hasUnpublishedChanges}
-        onDiscard={() => {
-          setIsPublishDrawerOpen(false);
-          setIsDiscardModalOpen(true);
-        }}
-      />
+      {isPublishDrawerOpen && (
+        <PublishDrawer
+          isOpen={isPublishDrawerOpen}
+          onClose={() => setIsPublishDrawerOpen(false)}
+          title={activeTab.title}
+          slug={activeTab.slug}
+          onSlugChange={(newSlug) => updateActiveTab({ slug: newSlug })}
+          description={activeTab.description}
+          onDescriptionChange={(desc) => updateActiveTab({ description: desc })}
+          persona={activeTab.persona || "builder"}
+          onPersonaChange={(p) => updateActiveTab({ persona: p })}
+          status={activeTab.status}
+          onStatusChange={(s) => updateActiveTab({ status: s })}
+          tags={activeTab.tags}
+          onTagsChange={(tags) => updateActiveTab({ tags })}
+          coverImage={activeTab.coverImage}
+          onCoverImageChange={(url) => updateActiveTab({ coverImage: url })}
+          content={activeTab.content}
+          wordCount={wordCount}
+          readingTime={readingTime}
+          mediaItems={mediaItems}
+          onSave={handleSaveDocument}
+          isSaving={isPending}
+          docType={activeTab.docType}
+          location={activeTab.location}
+          onLocationChange={(location) => updateActiveTab({ location })}
+          hasUnpublishedChanges={hasUnpublishedChanges}
+          onDiscard={() => {
+            setIsPublishDrawerOpen(false);
+            setIsDiscardModalOpen(true);
+          }}
+        />
+      )}
 
       {/* Media Asset Picker Modal */}
-      <MediaInsertModal
-        isOpen={isMediaModalOpen}
-        onClose={() => setIsMediaModalOpen(false)}
-        mediaItems={mediaItems}
-        onSelect={(imgMd) => insertBlock(imgMd)}
-      />
+      {isMediaModalOpen && (
+        <MediaInsertModal
+          isOpen={isMediaModalOpen}
+          onClose={() => setIsMediaModalOpen(false)}
+          mediaItems={mediaItems}
+          onSelect={insertBlock}
+        />
+      )}
 
       {/* Embed Content Picker Modal */}
-      <EmbedInsertModal
-        isOpen={isEmbedModalOpen}
-        onClose={() => setIsEmbedModalOpen(false)}
-        books={allBooks}
-        posts={allPosts}
-        notes={allNotes}
-        initialType={embedModalKind}
-        onSelect={(snippet) => insertBlock(snippet)}
-      />
+      {isEmbedModalOpen && (
+        <EmbedInsertModal
+          isOpen={isEmbedModalOpen}
+          onClose={() => setIsEmbedModalOpen(false)}
+          books={allBooks}
+          posts={allPosts}
+          notes={allNotes}
+          initialType={embedModalKind}
+          onSelect={insertBlock}
+        />
+      )}
 
       {/* Discard Unpublished Changes Confirmation Dialog */}
       <ConfirmDialog
@@ -1302,81 +1372,13 @@ export function ComposeWorkspace({
 
       {/* 5. Open Existing Drafts / Notes Modal (Triggered by Folder Icon) */}
       {isDraftsModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/60 backdrop-blur-xs p-4 animate-in fade-in">
-          <div className="w-full max-w-xl rounded-2xl border border-tinted/20 bg-ink shadow-2xl flex flex-col max-h-[80vh] overflow-hidden text-paper/90">
-            <div className="flex items-center justify-between p-4 border-b border-tinted/20 bg-night-soft">
-              <div className="flex items-center gap-2">
-                <span className="text-base">📁</span>
-                <h3 className="text-sm font-semibold uppercase tracking-wider text-paper">
-                  Open Existing Draft or Note
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsDraftsModalOpen(false)}
-                className="text-ink-soft hover:text-paper p-1"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="p-3 border-b border-tinted/20">
-              <input
-                type="text"
-                placeholder="Search essays or notes by title..."
-                value={draftsSearchQuery}
-                onChange={(e) => setDraftsSearchQuery(e.target.value)}
-                className="w-full rounded-lg border border-tinted/20 bg-night-soft px-3.5 py-2 text-xs text-paper placeholder-ink-soft/50 focus:border-tinted/40 focus:outline-none"
-              />
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
-              {allDraftItems.length === 0 ? (
-                draftsSearchQuery ? (
-                  <NoSearchResults
-                    compact
-                    query={draftsSearchQuery}
-                    onReset={() => setDraftsSearchQuery('')}
-                  />
-                ) : (
-                  <NoContentState
-                    compact
-                    title="No drafts found"
-                    description="Create a new document to begin writing."
-                  />
-                )
-              ) : (
-                allDraftItems.map((item) => (
-                  <button
-                    key={`${item.itemKind}-${item.slug}`}
-                    type="button"
-                    onClick={() =>
-                      handleOpenExistingDocument(item, item.itemKind)
-                    }
-                    className="w-full flex items-center justify-between p-3 rounded-lg bg-night-soft/60 hover:bg-night-soft border border-transparent hover:border-tinted/20 text-left transition-all group"
-                  >
-                    <div className="flex flex-col min-w-0 pr-3">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs">
-                          {item.itemKind === "post" ? "📄" : "📝"}
-                        </span>
-                        <span className="text-xs font-semibold text-paper/90 group-hover:text-accent truncate">
-                          {item.title}
-                        </span>
-                      </div>
-                      <span className="text-[11px] text-ink-soft truncate mt-0.5">
-                        {item.description || "No description"}
-                      </span>
-                    </div>
-                    <div className="text-[10px] font-mono text-ink-soft uppercase shrink-0">
-                      {item.itemKind} ↗
-                    </div>
-                  </button>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
+        <DraftsModal
+          isOpen={isDraftsModalOpen}
+          onClose={() => setIsDraftsModalOpen(false)}
+          posts={allPosts}
+          notes={allNotes}
+          onSelect={handleOpenExistingDocument}
+        />
       )}
     </div>
   );

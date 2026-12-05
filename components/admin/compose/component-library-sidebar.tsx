@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import { memo, useState } from 'react';
 
 export interface ComponentEntry {
   name: string;
@@ -188,7 +188,7 @@ interface ComponentLibrarySidebarProps {
   onOpenEmbedPicker: (kind: 'book' | 'post' | 'note') => void;
 }
 
-export function ComponentLibrarySidebar({
+export const ComponentLibrarySidebar = memo(function ComponentLibrarySidebar({
   onInsert,
   isCollapsed,
   onToggleCollapse,
@@ -291,4 +291,4 @@ export function ComponentLibrarySidebar({
       </div>
     </div>
   );
-}
+});
